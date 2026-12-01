@@ -120,6 +120,9 @@ async function syncTime(){
  catch(e){console.warn('Time sync failed',e);srvBase=null;return false}}
 const hm=ms=>{const d=uae(ms);return pad(d.getHours())+':'+pad(d.getMinutes())};
 const hms=ms=>hm(ms)+':'+pad(uae(ms).getSeconds()); // live clock only; records and exports stay HH:MM
+const EARLY_IN=15; // Time In opens this many minutes before the scheduled start
+const opensAt=start=>Math.max(0,tm(start)-EARLY_IN),clockOf=n=>pad(Math.floor(n/60))+':'+pad(n%60);
+const tooEarly=(start,d)=>mins(d)<opensAt(start);
 const W=o=>Object.assign(window,o);
 function toast(m){const t=$('#toast');t.textContent=m;t.className='show';clearTimeout(toast.t);toast.t=setTimeout(()=>t.className='',3200)}
 const todayS=()=>ymd(nowD());
@@ -177,7 +180,7 @@ async function empView(){
  $('#app').innerHTML=header('Employee')+`<div class="wrap"><div class="card"><h2>Today · ${nowD().toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'})}</h2>
  <p id="clk" style="margin:0 0 8px;font-weight:700"></p>
  <div id="shift"></div><div id="badge" class="badge wait">Checking location…</div><p id="rec" style="color:var(--mute);margin-bottom:0"></p><button class="btn sm" style="margin-top:8px" id="re">Re-check location</button></div>
- <div class="card"><h2>Attendance rules</h2><ul style="margin:0;padding-left:18px;color:var(--mute)"><li><b>Late:</b> Time In more than ${rules.grace} min after your start time.</li><li><b>Early Out:</b> Time Out before your end time. It only counts if you have a Time In today.</li><li>${rules.breakMin} min unpaid break is deducted from net hours.</li><li>Late or Early Out asks for a reason, which your admin reviews.</li></ul></div>
+ <div class="card"><h2>Attendance rules</h2><ul style="margin:0;padding-left:18px;color:var(--mute)"><li><b>Time In:</b> Opens ${EARLY_IN} min before your start time.</li><li><b>Late:</b> Time In more than ${rules.grace} min after your start time.</li><li><b>Early Out:</b> Time Out before your end time. It only counts if you have a Time In today.</li><li>${rules.breakMin} min unpaid break is deducted from net hours.</li><li>Late or Early Out asks for a reason, which your admin reviews.</li></ul></div>
  <div class="card"><h2>Reminders</h2><p style="margin-top:0;color:var(--mute)">Get a notification ${LEAD} minutes before Time In and Time Out.</p><button class="btn" id="rem"></button></div>
  <div class="card"><h2>Request leave</h2><div class="grid"><div><label class="l">From</label><input id="ld1" type="date"></div><div><label class="l">To (blank = same day)</label><input id="ld2" type="date"></div></div><label class="l" style="margin-top:10px">Reason</label><input id="lrs" placeholder="e.g. Medical, family matter"><p class="err" id="lre"></p><button class="btn pri" id="lsub">Submit request</button><div id="llist" style="margin-top:10px"></div></div>
  <div class="card"><h2>Recent attendance</h2><div id="hist"></div></div></div>
@@ -188,10 +191,12 @@ async function empView(){
    leave=s.docs.some(d=>{const l=d.data();return l.status==='approved'&&l.startDate<=viewDay&&(l.endDate||l.startDate)>=viewDay})}
   catch(e){console.warn('Leave check failed',e);leave=null}};
  $('#shift').innerHTML=`<strong>${works?esc(me.start)+' – '+esc(me.end):'Day off'}</strong><div>${me.days.map(d=>`<span class="tag">${DAYS[d]}</span>`).join('')}</div>`;
- const showRec=()=>{if(works&&leave&&!rec)$('#shift').firstElementChild.textContent='On approved leave';
-  $('#rec').textContent=rec?`In ${hm(rec.timeIn)} (${rec.inStatus})${rec.timeOut?' · Out '+hm(rec.timeOut)+' ('+rec.outStatus+') · '+rec.netHours+' h net':''}`:'No record yet today.';
-  $('#bin').disabled=!(srvBase!==null&&ver?.ok&&works&&leave===false&&!rec);$('#bout').disabled=!(srvBase!==null&&ver?.ok&&rec&&!rec.timeOut);tick()};
- const tick=()=>{const c=$('#clk');if(c)c.textContent=srvBase===null?'Cannot get official time. Check your internet, then tap Re-check location.':'Official Abu Dhabi time: '+hms(nowMs())};
+ let waiting=false;
+ const showRec=()=>{waiting=tooEarly(me.start,nowD());if(works&&leave&&!rec)$('#shift').firstElementChild.textContent='On approved leave';
+  $('#rec').textContent=!rec&&works&&leave===false&&waiting?'Time In opens at '+clockOf(opensAt(me.start))+'.':rec?`In ${hm(rec.timeIn)} (${rec.inStatus})${rec.timeOut?' · Out '+hm(rec.timeOut)+' ('+rec.outStatus+') · '+rec.netHours+' h net':''}`:'No record yet today.';
+  $('#bin').disabled=!(srvBase!==null&&ver?.ok&&works&&leave===false&&!waiting&&!rec);$('#bout').disabled=!(srvBase!==null&&ver?.ok&&rec&&!rec.timeOut);tick()};
+ const tick=()=>{const c=$('#clk');if(c&&waiting!==tooEarly(me.start,nowD()))return showRec(); // opens the button on time, no refresh needed
+  if(c)c.textContent=srvBase===null?'Cannot get official time. Check your internet, then tap Re-check location.':'Official Abu Dhabi time: '+hms(nowMs())};
  clearInterval(empView.t);empView.t=setInterval(tick,200); // short interval so no second is visibly skipped
  empView.vis&&document.removeEventListener('visibilitychange',empView.vis);
  empView.vis=async()=>{if(document.visibilityState!=='visible'||!$('#clk'))return;await syncTime();if(todayS()!==viewDay)return empView();showRec()};
@@ -212,7 +217,8 @@ async function empView(){
   if(out&&(!rec||rec.timeOut)){toast('Nothing to time out. Screen refreshed.');return empView()}
   if(!out){await loadLeave();
    if(leave!==false){toast(leave?'You are on approved leave today. Time In is blocked.':'Could not check your leave status. Try again.');return showRec()}
-   if(!me.days.includes(pd(viewDay).getDay())){toast('Today is your day off. Time In is blocked.');return empView()}}
+   if(!me.days.includes(pd(viewDay).getDay())){toast('Today is your day off. Time In is blocked.');return empView()}
+   if(tooEarly(me.start,nowD())){toast('Too early. Time In opens at '+clockOf(opensAt(me.start))+'.');return empView()}}
   const now=Math.round(nowMs()),n=mins(uae(now)),v={ip:ver.ip||'',lat:ver.lat??null,lng:ver.lng??null};
   try{let patch;
    if(out){const under=Math.max(0,tm(me.end)-n),early=under>0;let rs=null;
