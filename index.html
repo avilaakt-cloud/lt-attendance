@@ -120,7 +120,7 @@ async function syncTime(){
  catch(e){console.warn('Time sync failed',e);srvBase=null;return false}}
 const hm=ms=>{const d=uae(ms);return pad(d.getHours())+':'+pad(d.getMinutes())};
 const hms=ms=>hm(ms)+':'+pad(uae(ms).getSeconds()); // live clock only; records and exports stay HH:MM
-const EARLY_IN=15; // Time In opens this many minutes before the scheduled start
+const EARLY_IN=30; // Time In opens this many minutes before the scheduled start
 const opensAt=start=>Math.max(0,tm(start)-EARLY_IN),clockOf=n=>pad(Math.floor(n/60))+':'+pad(n%60);
 const tooEarly=(start,d)=>mins(d)<opensAt(start);
 const W=o=>Object.assign(window,o);
