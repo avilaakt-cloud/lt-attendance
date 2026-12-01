@@ -199,18 +199,23 @@ async function empView(){
   if(!await syncTime()){toast('Cannot get official time. Check your internet and try again.');return showRec()}
   if(todayS()!==viewDay){toast('A new day has started. Screen refreshed. Please tap again.');return empView()}
   if(out&&(!rec?.timeIn||nowMs()-rec.timeIn<120000)){toast('Time Out needs a Time In at least 2 minutes earlier.');return showRec()}
+  try{me={uid:me.uid,...(await getDoc(doc(db,'users',me.uid))).data()};
+   const g=await getDoc(doc(db,'settings','rules'));if(g.exists())rules={...rules,...g.data()};
+   if(out)rec=(await getDoc(doc(db,'attendance',id))).data()}catch(e){toast('Could not load your latest details. Try again.');return showRec()}
+  if(out&&(!rec||rec.timeOut)){toast('Nothing to time out. Screen refreshed.');return empView()}
   const now=Math.round(nowMs()),n=mins(uae(now)),v={ip:ver.ip||'',lat:ver.lat??null,lng:ver.lng??null};
-  try{
+  try{let patch;
    if(out){const under=Math.max(0,tm(me.end)-n),early=under>0;let rs=null;
     if(early){rs=await askReason('Leaving early');if(!rs)return showRec()}
-    rec={...rec,timeOut:now,outStatus:early?'Early Out':'Completed',undertimeMinutes:under,breakMinutes:+rules.breakMin,netHours:Math.round(Math.max(0,(now-rec.timeIn)/60000-rules.breakMin)/60*100)/100,outVerify:v};
-    if(early){rec.outReason=rs;rec.reasonStatus='pending'}}
+    patch={timeOut:now,outStatus:early?'Early Out':'Completed',undertimeMinutes:under,breakMinutes:+rules.breakMin,netHours:Math.round(Math.max(0,(now-rec.timeIn)/60000-rules.breakMin)/60*100)/100,outVerify:v};
+    if(early){patch.outReason=rs;patch.reasonStatus='pending'}
+    rec={...rec,...patch}}
    else{const late=Math.max(0,n-tm(me.start)-rules.grace),isLate=late>0;let rs=null;
     if(isLate){rs=await askReason('You are late');if(!rs)return showRec()}
     rec={uid:me.uid,name:me.name,date:viewDay,timeIn:now,inStatus:isLate?'Late':'On Time',lateMinutes:late,branchId:ver.branch.id,branchName:ver.branch.name,start:me.start,end:me.end,
      verificationMethod:ver.method,clockInCycleSeconds:Math.round((performance.now()-T0)/1000),locationRetries:retries,firstPassOk:first===true,manualOverride:false,inVerify:v};
-    if(isLate){rec.lateReason=rs;rec.reasonStatus='pending'}}
-   await setDoc(doc(db,'attendance',id),{...rec,[out?'timeOutServer':'timeInServer']:serverTimestamp()},{merge:true});toast(out?'Timed out.':'Timed in.');navigator.vibrate?.(60)}catch(e){toast('Could not save: '+e.code)}
+    if(isLate){rec.lateReason=rs;rec.reasonStatus='pending'}patch=rec}
+   await setDoc(doc(db,'attendance',id),{...patch,[out?'timeOutServer':'timeInServer']:serverTimestamp()},{merge:true});toast(out?'Timed out.':'Timed in.');navigator.vibrate?.(60)}catch(e){toast('Could not save: '+e.code)}
   showRec();loadHist()};
  $('#bin').onclick=()=>punch(false);$('#bout').onclick=()=>punch(true);$('#re').onclick=async()=>{retries++;await syncTime();if(todayS()!==viewDay)return empView();check()};
  const loadHist=async()=>{const s=await getDocs(query(collection(db,'attendance'),where('uid','==',me.uid)));
