@@ -119,6 +119,7 @@ async function syncTime(){
   srvBase=t-(p0+p1)/2;return true}
  catch(e){console.warn('Time sync failed',e);srvBase=null;return false}}
 const hm=ms=>{const d=uae(ms);return pad(d.getHours())+':'+pad(d.getMinutes())};
+const hms=ms=>hm(ms)+':'+pad(uae(ms).getSeconds()); // live clock only; records and exports stay HH:MM
 const W=o=>Object.assign(window,o);
 function toast(m){const t=$('#toast');t.textContent=m;t.className='show';clearTimeout(toast.t);toast.t=setTimeout(()=>t.className='',3200)}
 const todayS=()=>ymd(nowD());
@@ -185,8 +186,8 @@ async function empView(){
  $('#shift').innerHTML=`<strong>${works?esc(me.start)+' – '+esc(me.end):'Day off'}</strong><div>${me.days.map(d=>`<span class="tag">${DAYS[d]}</span>`).join('')}</div>`;
  const showRec=()=>{$('#rec').textContent=rec?`In ${hm(rec.timeIn)} (${rec.inStatus})${rec.timeOut?' · Out '+hm(rec.timeOut)+' ('+rec.outStatus+') · '+rec.netHours+' h net':''}`:'No record yet today.';
   $('#bin').disabled=!(srvBase!==null&&ver?.ok&&works&&!rec);$('#bout').disabled=!(srvBase!==null&&ver?.ok&&rec&&!rec.timeOut);tick()};
- const tick=()=>{const c=$('#clk');if(c)c.textContent=srvBase===null?'Cannot get official time. Check your internet, then tap Re-check location.':'Official Abu Dhabi time: '+hm(nowMs())};
- clearInterval(empView.t);empView.t=setInterval(tick,1000);
+ const tick=()=>{const c=$('#clk');if(c)c.textContent=srvBase===null?'Cannot get official time. Check your internet, then tap Re-check location.':'Official Abu Dhabi time: '+hms(nowMs())};
+ clearInterval(empView.t);empView.t=setInterval(tick,200); // short interval so no second is visibly skipped
  empView.vis&&document.removeEventListener('visibilitychange',empView.vis);
  empView.vis=async()=>{if(document.visibilityState!=='visible'||!$('#clk'))return;await syncTime();if(todayS()!==viewDay)return empView();showRec()};
  document.addEventListener('visibilitychange',empView.vis);
