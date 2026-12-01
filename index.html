@@ -92,7 +92,7 @@ input,select{font-size:16px;min-height:48px}
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,signOut,createUserWithEmailAndPassword} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import {getFirestore,doc,getDoc,setDoc,deleteDoc,collection,getDocs,query,where} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {getFirestore,doc,getDoc,setDoc,deleteDoc,collection,getDocs,query,where,serverTimestamp,getDocFromServer} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ===== 1. PASTE YOUR FIREBASE WEB CONFIG HERE ===== */
 const cfg={apiKey:"AIzaSyBq9R2mkexK8fZ7aDMORR-4u_fQ1OwwQUg",authDomain:"little-trikes-attendance.firebaseapp.com",projectId:"little-trikes-attendance",storageBucket:"little-trikes-attendance.firebasestorage.app",messagingSenderId:"142111712131",appId:"1:142111712131:web:73f7f93c4282893cdf0cb6"};
@@ -105,10 +105,23 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const pad=n=>String(n).padStart(2,'0'),ymd=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 const pd=s=>{const [a,b,c]=s.split('-').map(Number);return new Date(a,b-1,c)};
 const tm=s=>{const [h,m]=s.split(':').map(Number);return h*60+m},mins=d=>d.getHours()*60+d.getMinutes();
-const hm=ms=>{const d=new Date(ms);return pad(d.getHours())+':'+pad(d.getMinutes())};
+/* ---------- Official time: Firebase server clock, shown in Abu Dhabi time (UTC+4, no daylight saving) ---------- */
+let srvBase=null; // server time minus the app's running timer; changing the phone clock does not affect it
+const nowMs=()=>srvBase===null?Date.now():srvBase+performance.now(); // phone clock is a display fallback only; punches require a sync
+// uae() returns a Date whose date and time parts read as Abu Dhabi time on any device
+const uae=ms=>{const d=new Date(ms+4*36e5);return new Date(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),d.getUTCHours(),d.getUTCMinutes(),d.getUTCSeconds())};
+const nowD=()=>uae(nowMs());
+const limit=p=>Promise.race([p,new Promise((_,j)=>setTimeout(()=>j(new Error('timeout')),10000))]);
+async function syncTime(){
+ try{const ref=doc(db,'timeSync',auth.currentUser.uid),p0=performance.now();
+  await limit(setDoc(ref,{t:serverTimestamp()}));const p1=performance.now();
+  const t=(await limit(getDocFromServer(ref))).data().t.toMillis();
+  srvBase=t-(p0+p1)/2;return true}
+ catch(e){console.warn('Time sync failed',e);srvBase=null;return false}}
+const hm=ms=>{const d=uae(ms);return pad(d.getHours())+':'+pad(d.getMinutes())};
 const W=o=>Object.assign(window,o);
 function toast(m){const t=$('#toast');t.textContent=m;t.className='show';clearTimeout(toast.t);toast.t=setTimeout(()=>t.className='',3200)}
-const todayS=()=>ymd(new Date());
+const todayS=()=>ymd(nowD());
 let me=null,fac={},tab='dash',weekStart=mon(new Date()),editing=null,ver=null;
 function mon(d){const x=new Date(d);x.setDate(x.getDate()-((x.getDay()+6)%7));x.setHours(0,0,0,0);return x}
 
@@ -119,6 +132,8 @@ onAuthStateChanged(auth,async u=>{
  if(!s.exists()){await signOut(auth);return loginView('No access: your account has no profile. Contact your admin.')}
  me={uid:u.uid,...s.data()};
  await loadCfg();
+ await syncTime();
+ weekStart=mon(nowD());mo=nowD();pm=nowD();pc=nowD().getDate()<=15?'c1':'c2';
  me.role==='admin'?adminView():empView();
 });
 function loginView(err=''){
@@ -132,7 +147,7 @@ const header=r=>`<div class="top"><img src="logo.png" alt=""><b>${esc(me.name)}<
 W({signOutNow:()=>signOut(auth)});
 
 /* ---------- Rules, status & verification ---------- */
-let rules={grace:15,breakMin:60,mode:'either'},branches=[],grades=[],retries=0,first=null;const T0=Date.now();
+let rules={grace:15,breakMin:60,mode:'either'},branches=[],grades=[],retries=0,first=null;const T0=performance.now();
 async function loadCfg(){const r=await getDoc(doc(db,'settings','rules'));rules={...rules,...(r.exists()?r.data():{})};
  branches=(await getDocs(collection(db,'branches'))).docs.map(d=>({id:d.id,...d.data()}));
  if(me?.role==='admin'){try{grades=(await getDocs(collection(db,'salaryGrades'))).docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>String(a.code).localeCompare(String(b.code),undefined,{numeric:true}))}catch(e){grades=[];toast('Cannot read salaryGrades. Update Firestore rules.')}}}
@@ -157,25 +172,34 @@ async function verify(){
 
 /* ---------- Employee view ---------- */
 async function empView(){
- $('#app').innerHTML=header('Employee')+`<div class="wrap"><div class="card"><h2>Today · ${new Date().toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'})}</h2>
+ await syncTime();const viewDay=todayS();
+ $('#app').innerHTML=header('Employee')+`<div class="wrap"><div class="card"><h2>Today · ${nowD().toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'})}</h2>
+ <p id="clk" style="margin:0 0 8px;font-weight:700"></p>
  <div id="shift"></div><div id="badge" class="badge wait">Checking location…</div><p id="rec" style="color:var(--mute);margin-bottom:0"></p><button class="btn sm" style="margin-top:8px" id="re">Re-check location</button></div>
  <div class="card"><h2>Attendance rules</h2><ul style="margin:0;padding-left:18px;color:var(--mute)"><li><b>Late:</b> Time In more than ${rules.grace} min after your start time.</li><li><b>Early Out:</b> Time Out before your end time. It only counts if you have a Time In today.</li><li>${rules.breakMin} min unpaid break is deducted from net hours.</li><li>Late or Early Out asks for a reason, which your admin reviews.</li></ul></div>
  <div class="card"><h2>Reminders</h2><p style="margin-top:0;color:var(--mute)">Get a notification ${LEAD} minutes before Time In and Time Out.</p><button class="btn" id="rem"></button></div>
  <div class="card"><h2>Request leave</h2><div class="grid"><div><label class="l">From</label><input id="ld1" type="date"></div><div><label class="l">To (blank = same day)</label><input id="ld2" type="date"></div></div><label class="l" style="margin-top:10px">Reason</label><input id="lrs" placeholder="e.g. Medical, family matter"><p class="err" id="lre"></p><button class="btn pri" id="lsub">Submit request</button><div id="llist" style="margin-top:10px"></div></div>
  <div class="card"><h2>Recent attendance</h2><div id="hist"></div></div></div>
  <div class="big dock"><button class="btn in" id="bin" disabled>Time In</button><button class="btn out" id="bout" disabled>Time Out</button></div>`;
- const works=me.days.includes(new Date().getDay()),id=me.uid+'_'+todayS();let rec=(await getDoc(doc(db,'attendance',id))).data();
+ const works=me.days.includes(pd(viewDay).getDay()),id=me.uid+'_'+viewDay;let rec=(await getDoc(doc(db,'attendance',id))).data();
  $('#shift').innerHTML=`<strong>${works?esc(me.start)+' – '+esc(me.end):'Day off'}</strong><div>${me.days.map(d=>`<span class="tag">${DAYS[d]}</span>`).join('')}</div>`;
  const showRec=()=>{$('#rec').textContent=rec?`In ${hm(rec.timeIn)} (${rec.inStatus})${rec.timeOut?' · Out '+hm(rec.timeOut)+' ('+rec.outStatus+') · '+rec.netHours+' h net':''}`:'No record yet today.';
-  $('#bin').disabled=!(ver?.ok&&works&&!rec);$('#bout').disabled=!(ver?.ok&&rec&&!rec.timeOut)};
+  $('#bin').disabled=!(srvBase!==null&&ver?.ok&&works&&!rec);$('#bout').disabled=!(srvBase!==null&&ver?.ok&&rec&&!rec.timeOut);tick()};
+ const tick=()=>{const c=$('#clk');if(c)c.textContent=srvBase===null?'Cannot get official time. Check your internet, then tap Re-check location.':'Official Abu Dhabi time: '+hm(nowMs())};
+ clearInterval(empView.t);empView.t=setInterval(tick,1000);
+ empView.vis&&document.removeEventListener('visibilitychange',empView.vis);
+ empView.vis=async()=>{if(document.visibilityState!=='visible'||!$('#clk'))return;await syncTime();if(todayS()!==viewDay)return empView();showRec()};
+ document.addEventListener('visibilitychange',empView.vis);
  const check=async()=>{$('#badge').className='badge wait';$('#badge').textContent='Checking location…';ver=await verify();if(first===null)first=ver.ok;
   const none=!branches.some(b=>b.id===me.primaryBranchId),d=[ver.ip?'IP '+ver.ip:'',ver.dist!=null?ver.dist+' m from branch':''].filter(Boolean).join(' · ');
   $('#badge').className='badge '+(ver.ok?'ok':'no');
   $('#badge').innerHTML=(ver.ok?'Connected to Facility Zone · '+esc(ver.branch.name):ver.mode==='gps'?'Outside Facility - Move closer to your branch':'Outside Facility - Connect to Office Wi-Fi')+`<small>${esc(none?'No branch assigned. Ask your admin.':d||'Location unavailable. Allow location access.')}</small>`;showRec()};
  const punch=async out=>{(out?$('#bout'):$('#bin')).disabled=true;
-  if(out&&(!rec?.timeIn||Date.now()-rec.timeIn<120000)){toast('Time Out needs a Time In at least 2 minutes earlier.');return showRec()}
   ver=await verify();if(!ver.ok){toast('Verification failed. You are not at an allowed branch.');return check()}
-  const now=Date.now(),n=mins(new Date(now)),v={ip:ver.ip||'',lat:ver.lat??null,lng:ver.lng??null};
+  if(!await syncTime()){toast('Cannot get official time. Check your internet and try again.');return showRec()}
+  if(todayS()!==viewDay){toast('A new day has started. Screen refreshed. Please tap again.');return empView()}
+  if(out&&(!rec?.timeIn||nowMs()-rec.timeIn<120000)){toast('Time Out needs a Time In at least 2 minutes earlier.');return showRec()}
+  const now=Math.round(nowMs()),n=mins(uae(now)),v={ip:ver.ip||'',lat:ver.lat??null,lng:ver.lng??null};
   try{
    if(out){const under=Math.max(0,tm(me.end)-n),early=under>0;let rs=null;
     if(early){rs=await askReason('Leaving early');if(!rs)return showRec()}
@@ -183,12 +207,12 @@ async function empView(){
     if(early){rec.outReason=rs;rec.reasonStatus='pending'}}
    else{const late=Math.max(0,n-tm(me.start)-rules.grace),isLate=late>0;let rs=null;
     if(isLate){rs=await askReason('You are late');if(!rs)return showRec()}
-    rec={uid:me.uid,name:me.name,date:todayS(),timeIn:now,inStatus:isLate?'Late':'On Time',lateMinutes:late,branchId:ver.branch.id,branchName:ver.branch.name,start:me.start,end:me.end,
-     verificationMethod:ver.method,clockInCycleSeconds:Math.round((now-T0)/1000),locationRetries:retries,firstPassOk:first===true,manualOverride:false,inVerify:v};
+    rec={uid:me.uid,name:me.name,date:viewDay,timeIn:now,inStatus:isLate?'Late':'On Time',lateMinutes:late,branchId:ver.branch.id,branchName:ver.branch.name,start:me.start,end:me.end,
+     verificationMethod:ver.method,clockInCycleSeconds:Math.round((performance.now()-T0)/1000),locationRetries:retries,firstPassOk:first===true,manualOverride:false,inVerify:v};
     if(isLate){rec.lateReason=rs;rec.reasonStatus='pending'}}
-   await setDoc(doc(db,'attendance',id),rec,{merge:true});toast(out?'Timed out.':'Timed in.');navigator.vibrate?.(60)}catch(e){toast('Could not save: '+e.code)}
+   await setDoc(doc(db,'attendance',id),{...rec,[out?'timeOutServer':'timeInServer']:serverTimestamp()},{merge:true});toast(out?'Timed out.':'Timed in.');navigator.vibrate?.(60)}catch(e){toast('Could not save: '+e.code)}
   showRec();loadHist()};
- $('#bin').onclick=()=>punch(false);$('#bout').onclick=()=>punch(true);$('#re').onclick=()=>{retries++;check()};
+ $('#bin').onclick=()=>punch(false);$('#bout').onclick=()=>punch(true);$('#re').onclick=async()=>{retries++;await syncTime();if(todayS()!==viewDay)return empView();check()};
  const loadHist=async()=>{const s=await getDocs(query(collection(db,'attendance'),where('uid','==',me.uid)));
   const l=s.docs.map(d=>d.data()).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,10);
   $('#hist').innerHTML=l.length?l.map(r=>`<div class="row"><div class="w"><strong>${r.date}</strong><small>${esc(r.branchName||'')} · In ${hm(r.timeIn)}${r.timeOut?' · Out '+hm(r.timeOut)+' · '+r.netHours+' h':' · no Time Out'}</small></div><span class="tag ${cls(r)}">${r.outStatus==='Early Out'?'Early Out':r.inStatus}</span></div>`).join(''):'<small>No records yet.</small>'};
@@ -201,8 +225,8 @@ async function empView(){
 /* ---------- Reminders (fire while the app is open or running in background) ---------- */
 async function notify(t,b){const r=await navigator.serviceWorker?.getRegistration();r?r.showNotification(t,{body:b,tag:t,vibrate:[200,100,200]}):new Notification(t,{body:b})}
 function setupReminders(){
- const tick=()=>{if(localStorage.remind!=='1'||Notification.permission!=='granted'||!me.days.includes(new Date().getDay()))return;
-  const n=mins(new Date()),d=todayS();
+ const tick=()=>{if(localStorage.remind!=='1'||Notification.permission!=='granted'||!me.days.includes(nowD().getDay()))return;
+  const n=mins(nowD()),d=todayS();
   [['in',me.start,'Time In'],['out',me.end,'Time Out']].forEach(([k,t,l])=>{const left=tm(t)-n,key='n_'+k+'_'+d;
    if(left>=0&&left<=LEAD&&!localStorage[key]){localStorage[key]=1;notify(l+' reminder',left?`${l} is due in ${left} min (${t}). Open the app at the facility to tap ${l}.`:`${l} is due now.`)}})};
  clearInterval(setupReminders.t);setupReminders.t=setInterval(tick,30000);tick();document.addEventListener('visibilitychange',tick)}
@@ -234,7 +258,7 @@ function pchart(hs){
  const out=ks.filter(k=>pr(k)<lim(k,-1)).length;
  return `<svg width="${W}" height="${H}" role="img" aria-label="Weekly punctuality control chart">${[0,.5,1].map(v=>`<text x="4" y="${y(v)+4}" font-size="10">${v*100}%</text><line x1="${L}" x2="${W-20}" y1="${y(v)}" y2="${y(v)}" stroke="#eee"/>`).join('')}${ln(k=>lim(k,1),'#d64545',1)}${ln(k=>lim(k,-1),'#d64545',1)}<line x1="${L}" x2="${W-20}" y1="${y(pb)}" y2="${y(pb)}" stroke="#2e9e5b" stroke-dasharray="2 3"/>${ln(pr,'#2f6fe4')}${ks.map((k,i)=>`<circle cx="${x(i)}" cy="${y(pr(k))}" r="4" fill="${pr(k)<lim(k,-1)?'#d64545':'#2f6fe4'}"/><text x="${x(i)}" y="${H-14}" font-size="10" text-anchor="middle">${k.slice(5)}</text>`).join('')}</svg><div class="legend"><span class="s-on">Center ${Math.round(pb*100)}%</span><span class="s-abs">±3σ limits</span><span class="s-sch">${out} week(s) below lower limit</span></div>`}
 async function dashPane(){
- const days=rangeDays(),a=ymd(days[0]),b=ymd(days[days.length-1]),since=ymd(new Date(Date.now()-56*864e5)),t=todayS();
+ const days=rangeDays(),a=ymd(days[0]),b=ymd(days[days.length-1]),since=ymd(uae(nowMs()-56*864e5)),t=todayS();
  $('#pane').innerHTML=`<div class="card"><div class="bar"><button class="btn sm" onclick="mv(-1)" aria-label="Previous">‹</button><button class="btn sm" onclick="mv(1)" aria-label="Next">›</button>
  ${[['week','This week'],['c1','1st–15th'],['c2','16th–End']].map(([k,l])=>`<button class="btn sm${rg===k?' pri':''}" onclick="setRg('${k}')">${l}</button>`).join('')}
  <select style="width:auto" onchange="bf=this.value;dashPane()"><option value="">All branches</option>${branches.map(x=>`<option value="${x.id}"${bf===x.id?' selected':''}>${esc(x.name)}</option>`).join('')}</select></div>
@@ -246,7 +270,7 @@ async function dashPane(){
  const q=(x,y)=>getDocs(query(collection(db,'attendance'),where('date','>=',x),where('date','<=',y)));
  const [e0,snap,hsn,lqs]=await Promise.all([employees(),q(a,b),q(since,t),getDocs(query(collection(db,'leaveRequests'),where('status','==','approved')))]),LR=leaveMap(lqs);
  const inBr=r=>!bf||r.branchId===bf,emps=e0.filter(e=>!bf||e.primaryBranchId===bf||(e.allowedBranchIds||[]).includes(bf));
- const recs={},pend=[],all=[],ST={},EX={},ex=r=>r.reasonStatus==='approved',now=new Date();
+ const recs={},pend=[],all=[],ST={},EX={},ex=r=>r.reasonStatus==='approved',now=nowD();
  snap.docs.forEach(d=>{const r={id:d.id,...d.data()};if(!inBr(r))return;recs[r.uid+'|'+r.date]=r;all.push(r);if(r.reasonStatus==='pending')pend.push(r)});
  const bump=k=>{if(k)EX[k]=(EX[k]||0)+1};
  const cell=(e,d)=>{const s=ymd(d),r=recs[e.uid+'|'+s],S=ST[e.uid];
@@ -289,7 +313,7 @@ async function empLeave(){
   if(c>=92)return er.textContent='Please request 3 months or less at a time.';
   if(!n)return er.textContent='There are no work days in that range.';
   sub.disabled=true;
-  try{await setDoc(doc(collection(db,'leaveRequests')),{uid:me.uid,name:me.name,startDate:a,endDate:b,days:n,reason:rs,status:'pending',paid:false,createdAt:Date.now()});
+  try{await setDoc(doc(collection(db,'leaveRequests')),{uid:me.uid,name:me.name,startDate:a,endDate:b,days:n,reason:rs,status:'pending',paid:false,createdAt:Math.round(nowMs())});
    $('#ld1').value=$('#ld2').value=$('#lrs').value='';toast('Leave request sent.')}catch(e){er.textContent='Could not send: '+(e.code||e.message)}
   sub.disabled=false;empLeave()};
  try{const q=await getDocs(query(collection(db,'leaveRequests'),where('uid','==',me.uid)));
@@ -303,7 +327,7 @@ async function leavePane(){
   $('#lp').innerHTML=p.length?p.map(r=>`<div class="row"><div class="w"><strong>${esc(r.name)}</strong> · ${lvRange(r)}<small>${r.days} work day(s) · ${esc(r.reason)}</small></div><button class="btn sm" onclick="decideLeave('${r.id}','approved',true)">Approve (paid)</button><button class="btn sm" onclick="decideLeave('${r.id}','approved',false)">Approve (unpaid)</button><button class="btn sm del" onclick="decideLeave('${r.id}','rejected',false)">Reject</button></div>`).join(''):'<small>Nothing pending.</small>';
   $('#lh').innerHTML=h.length?h.map(r=>`<div class="row"><div class="w"><strong>${esc(r.name)}</strong> · ${lvRange(r)}<small>${r.days} work day(s) · ${esc(r.reason)}</small></div><span class="tag ${LS[r.status]||''}">${lvLabel(r)}</span></div>`).join(''):'<small>No decisions yet.</small>'}
  catch(e){$('#lp').innerHTML='<small>Could not load ('+esc(e.code||e.message)+'). Update Firestore rules.</small>'}}
-W({decideLeave:async(id,status,paid)=>{try{await setDoc(doc(db,'leaveRequests',id),{status,paid,decidedAt:Date.now()},{merge:true});toast(status==='approved'?(paid?'Approved as paid leave.':'Approved as unpaid leave.'):'Rejected.')}catch(e){toast('Could not save: '+e.code)}leavePane()},
+W({decideLeave:async(id,status,paid)=>{try{await setDoc(doc(db,'leaveRequests',id),{status,paid,decidedAt:Math.round(nowMs())},{merge:true});toast(status==='approved'?(paid?'Approved as paid leave.':'Approved as unpaid leave.'):'Rejected.')}catch(e){toast('Could not save: '+e.code)}leavePane()},
  cancelLeave:async id=>{if(!confirm('Cancel this leave request?'))return;try{await deleteDoc(doc(db,'leaveRequests',id))}catch(e){toast('Could not cancel: '+e.code)}empLeave()}});
 
 /* ---------- Salary grades ---------- */
@@ -334,7 +358,7 @@ W({editGrade:id=>{eg=grades.find(x=>x.id===id);gradePane();scrollTo(0,0)},cancel
 let pm=new Date(),pc=new Date().getDate()<=15?'c1':'c2';
 function payRange(){const y=pm.getFullYear(),m=pm.getMonth(),a=pc==='c1'?1:16,z=pc==='c1'?15:new Date(y,m+1,0).getDate();return[new Date(y,m,a),new Date(y,m,z)]}
 async function payPane(){
- const [d0,d1]=payRange(),a=ymd(d0),b=ymd(d1),t=todayS(),now=new Date();
+ const [d0,d1]=payRange(),a=ymd(d0),b=ymd(d1),t=todayS(),now=nowD();
  $('#pane').innerHTML=`<div class="card"><div class="bar"><button class="btn sm" onclick="pmv(-1)" aria-label="Previous cutoff">‹</button><button class="btn sm" onclick="pmv(1)" aria-label="Next cutoff">›</button>
  ${[['c1','1st–15th'],['c2','16th–End']].map(([k,l])=>`<button class="btn sm${pc===k?' pri':''}" onclick="setPc('${k}')">${l}</button>`).join('')}</div>
  <strong>${a} to ${b}</strong> <small style="color:var(--mute)">· ${pm.toLocaleDateString(undefined,{month:'long',year:'numeric'})}</small><div class="bar" style="margin:10px 0 0"><button class="btn sm" onclick="expPayroll()">Payroll CSV</button></div></div>
